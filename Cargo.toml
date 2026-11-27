@@ -1,0 +1,14 @@
+[package]
+name = "agy-statusline-rs"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+serde_json = "1"
+
+# 状态栏高频触发（最高 300ms 一次），压缩产物体积以缩短进程加载时间
+[profile.release]
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
