@@ -155,7 +155,8 @@ fn vim_mode_badge(root: &Value) -> Option<String> {
     Some(format!("{BOLD}{color}[{mode}]{RESET}"))
 }
 
-/// 格式化剩余配额：跳过 `disabled: true` 的桶；单桶只显示百分比，多桶附带精简桶名
+/// 格式化剩余配额：跳过 `disabled: true` 的桶；单桶只显示百分比，多桶附带精简桶名；
+/// `5h` 桶未满 100% 且带 `reset_in_seconds` 时追加刷新倒计时。
 fn quota_segment(root: &Value) -> Option<String> {
     let map = at(root, &["quota"]).and_then(Value::as_object)?;
     let mut items: Vec<(&str, String)> = Vec::new();
@@ -180,7 +181,8 @@ fn quota_segment(root: &Value) -> Option<String> {
             } else {
                 GREEN
             };
-            items.push((bucket.as_str(), format!("{color}{pct}%{RESET}")));
+            let suffix = reset_suffix(bucket, obj, pct);
+            items.push((bucket.as_str(), format!("{color}{pct}%{RESET}{suffix}")));
         } else if let Some(amount) = obj
             .get("remaining_amount")
             .and_then(Value::as_f64)
@@ -213,6 +215,38 @@ fn quota_segment(root: &Value) -> Option<String> {
         })
         .collect();
     Some(format!("🔋 {}", parts.join(" ")))
+}
+
+fn is_five_hour_bucket(bucket: &str) -> bool {
+    bucket == "5h" || bucket.ends_with("-5h")
+}
+
+fn reset_suffix(bucket: &str, obj: &serde_json::Map<String, Value>, pct: u64) -> String {
+    if pct >= 100 || !is_five_hour_bucket(bucket) {
+        return String::new();
+    }
+    let Some(secs) = obj
+        .get("reset_in_seconds")
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && *v > 0.0)
+    else {
+        return String::new();
+    };
+    format!("{WHITE}({}){RESET}", fmt_countdown(secs))
+}
+
+fn fmt_countdown(secs: f64) -> String {
+    let total_mins = (secs.floor() as u64) / 60;
+    if total_mins == 0 {
+        return "<1m".to_string();
+    }
+    let hours = total_mins / 60;
+    let mins = total_mins % 60;
+    match (hours, mins) {
+        (0, m) => format!("{m}m"),
+        (h, 0) => format!("{h}h"),
+        (h, m) => format!("{h}h{m}m"),
+    }
 }
 
 fn running_subagent_count(root: &Value) -> usize {
@@ -885,6 +919,33 @@ mod tests {
         let plain = strip_ansi(&raw);
         assert!(plain.contains("🔋 5h:15% weekly:88%"));
         assert!(!plain.contains("off"));
+    }
+
+    #[test]
+    fn quota_five_hour_reset_countdown() {
+        let payload = json!({
+            "quota": {
+                "3p-5h": { "remaining_fraction": 1.0, "reset_in_seconds": 18000 },
+                "3p-weekly": { "remaining_fraction": 1.0, "reset_in_seconds": 500000 },
+                "gemini-5h": { "remaining_fraction": 0.76, "reset_in_seconds": 8100 },
+                "gemini-weekly": { "remaining_fraction": 0.87, "reset_in_seconds": 560580 }
+            }
+        });
+        let plain = strip_ansi(&render(&payload, None));
+        assert!(plain.contains("🔋 3p-5h:100% 3p-weekly:100% 5h:76%(2h15m) weekly:87%"));
+
+        // 3p-5h 未满且不足 1 分钟时显示 (<1m)，单桶时同样附带倒计时
+        let sub_minute = json!({
+            "quota": {
+                "3p-5h": { "remaining_fraction": 0.0, "reset_in_seconds": 45 }
+            }
+        });
+        assert!(strip_ansi(&render(&sub_minute, None)).contains("🔋 0%(<1m)"));
+
+        assert_eq!(fmt_countdown(45.0), "<1m");
+        assert_eq!(fmt_countdown(2700.0), "45m");
+        assert_eq!(fmt_countdown(7200.0), "2h");
+        assert_eq!(fmt_countdown(8100.0), "2h15m");
     }
 
     #[test]
