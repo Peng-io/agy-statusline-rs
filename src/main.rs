@@ -449,6 +449,9 @@ fn load(path: &Path) -> Option<Value> {
 /// 从 cwd 逐级向上找 `.git` 并读 HEAD：分支返回分支名，detached HEAD 优先匹配指向
 /// 该 commit 的 tag（覆盖松散/packed-refs/附注 tag），否则退回 7 位短 SHA。
 fn git_branch(start: &Path) -> Option<String> {
+    if !start.is_dir() {
+        return None;
+    }
     let mut dir = start;
     loop {
         let dot_git = dir.join(".git");
