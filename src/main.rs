@@ -156,7 +156,7 @@ fn vim_mode_badge(root: &Value) -> Option<String> {
 }
 
 /// 格式化剩余配额：跳过 `disabled: true` 的桶；单桶只显示百分比，多桶附带精简桶名；
-/// `5h` 桶未满 100% 且带 `reset_in_seconds` 时追加刷新倒计时。
+/// 任意桶未满 100% 且带 `reset_in_seconds` 时追加刷新倒计时。
 fn quota_segment(root: &Value) -> Option<String> {
     let map = at(root, &["quota"]).and_then(Value::as_object)?;
     let mut items: Vec<(&str, String)> = Vec::new();
@@ -181,7 +181,7 @@ fn quota_segment(root: &Value) -> Option<String> {
             } else {
                 GREEN
             };
-            let suffix = reset_suffix(bucket, obj, pct);
+            let suffix = reset_suffix(obj, pct);
             items.push((bucket.as_str(), format!("{color}{pct}%{RESET}{suffix}")));
         } else if let Some(amount) = obj
             .get("remaining_amount")
@@ -217,12 +217,8 @@ fn quota_segment(root: &Value) -> Option<String> {
     Some(format!("🔋 {}", parts.join(" ")))
 }
 
-fn is_five_hour_bucket(bucket: &str) -> bool {
-    bucket == "5h" || bucket.ends_with("-5h")
-}
-
-fn reset_suffix(bucket: &str, obj: &serde_json::Map<String, Value>, pct: u64) -> String {
-    if pct >= 100 || !is_five_hour_bucket(bucket) {
+fn reset_suffix(obj: &serde_json::Map<String, Value>, pct: u64) -> String {
+    if pct >= 100 {
         return String::new();
     }
     let Some(secs) = obj
@@ -235,14 +231,24 @@ fn reset_suffix(bucket: &str, obj: &serde_json::Map<String, Value>, pct: u64) ->
     format!("{WHITE}({}){RESET}", fmt_countdown(secs))
 }
 
+/// 格式化倒计时：满 24 小时展示 `Xd`/`XdYh`，不足 24 小时展示 `Xh`/`XhYm`/`Ym`/`<1m`
 fn fmt_countdown(secs: f64) -> String {
     let total_mins = (secs.floor() as u64) / 60;
     if total_mins == 0 {
         return "<1m".to_string();
     }
-    let hours = total_mins / 60;
+    let total_hours = total_mins / 60;
+    if total_hours >= 24 {
+        let days = total_hours / 24;
+        let hours = total_hours % 24;
+        return if hours == 0 {
+            format!("{days}d")
+        } else {
+            format!("{days}d{hours}h")
+        };
+    }
     let mins = total_mins % 60;
-    match (hours, mins) {
+    match (total_hours, mins) {
         (0, m) => format!("{m}m"),
         (h, 0) => format!("{h}h"),
         (h, m) => format!("{h}h{m}m"),
@@ -922,7 +928,7 @@ mod tests {
     }
 
     #[test]
-    fn quota_five_hour_reset_countdown() {
+    fn quota_reset_countdown() {
         let payload = json!({
             "quota": {
                 "3p-5h": { "remaining_fraction": 1.0, "reset_in_seconds": 18000 },
@@ -932,9 +938,21 @@ mod tests {
             }
         });
         let plain = strip_ansi(&render(&payload, None));
-        assert!(plain.contains("🔋 3p-5h:100% 3p-weekly:100% 5h:76%(2h15m) weekly:87%"));
+        assert!(plain.contains("🔋 3p-5h:100% 3p-weekly:100% 5h:76%(2h15m) weekly:87%(6d11h)"));
 
-        // 3p-5h 未满且不足 1 分钟时显示 (<1m)，单桶时同样附带倒计时
+        // 第三方桶未满 100% 时同样展示倒计时
+        let third_party = json!({
+            "quota": {
+                "3p-5h": { "remaining_fraction": 0.80, "reset_in_seconds": 12000 },
+                "3p-weekly": { "remaining_fraction": 0.90, "reset_in_seconds": 500000 }
+            }
+        });
+        assert!(
+            strip_ansi(&render(&third_party, None))
+                .contains("🔋 3p-5h:80%(3h20m) 3p-weekly:90%(5d18h)")
+        );
+
+        // 未满 100% 且不足 1 分钟时显示 (<1m)，单桶时同样附带倒计时
         let sub_minute = json!({
             "quota": {
                 "3p-5h": { "remaining_fraction": 0.0, "reset_in_seconds": 45 }
@@ -942,10 +960,22 @@ mod tests {
         });
         assert!(strip_ansi(&render(&sub_minute, None)).contains("🔋 0%(<1m)"));
 
+        // 单桶 weekly 未满 100% 时也展示倒计时
+        let single_weekly = json!({
+            "quota": {
+                "gemini-weekly": { "remaining_fraction": 0.5, "reset_in_seconds": 172800 }
+            }
+        });
+        assert!(strip_ansi(&render(&single_weekly, None)).contains("🔋 50%(2d)"));
+
         assert_eq!(fmt_countdown(45.0), "<1m");
         assert_eq!(fmt_countdown(2700.0), "45m");
         assert_eq!(fmt_countdown(7200.0), "2h");
         assert_eq!(fmt_countdown(8100.0), "2h15m");
+        assert_eq!(fmt_countdown(86340.0), "23h59m");
+        assert_eq!(fmt_countdown(86400.0), "1d");
+        assert_eq!(fmt_countdown(90000.0), "1d1h");
+        assert_eq!(fmt_countdown(560580.0), "6d11h");
     }
 
     #[test]

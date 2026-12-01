@@ -26,7 +26,7 @@ CTX 149k/1M 🔋 94% 👥 1 agent ⏳ 2 tasks 📡 3 MCP 🪝 1 hooks ⚡ 6 skil
 | `context_window.used_percentage` | 上下文占用百分比 | 视为 0 |
 | `context_window.context_window_size` | 换算 `已用/总量` | 为 0 或缺失时退回显示百分比 |
 | `quota.<bucket>.remaining_fraction` | 剩余配额百分比（自动跳过 `disabled: true`；单桶仅显百分比，多桶附精简桶名） | 不显示 |
-| `quota.<bucket>.reset_in_seconds` | `5h` 桶（`5h` / `*-5h`）未满 `100%` 时附带刷新倒计时，如 `5h:76%(2h15m)` | 省略倒计时 |
+| `quota.<bucket>.reset_in_seconds` | 任意配额桶未满 `100%` 时附带刷新倒计时（`≥ 24h` 显示 `6d11h`，`< 24h` 显示 `2h15m` / `45m` / `<1m`） | 省略倒计时 |
 | `subagents[].status == "running"` | 统计运行中的子代理数量 | 为 0 时不显示 |
 | `task_count` | 后台任务数量 | 为 0 时不显示 |
 
